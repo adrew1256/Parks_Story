@@ -1,0 +1,357 @@
+---
+title: "Data Docs"
+output: html_notebook
+---
+
+```{r}
+df <- read.csv("C:/Users/adrew/Downloads/Main_Data (1).csv")
+```
+
+# Question: Has visitation in these parks differed from the average of other parks due to their extreme or temperate climates?
+
+Has visitation changed especially in seasons of interest? (less during summer in Death Valley, more in winter in Olympic)
+
+Link: <https://drive.google.com/drive/folders/10p3dNG6Y-3ZdUBPSNF9KWaKXXAjuFwst?usp=drive_link>
+
+Methodology: This data possesses visitor information for all of the major parks so I will start cleaning the data to obtain the information I want on the parks that I'm dealing with (Death Valley and Olympic). I will also be changing the names of variables to make them cleaner and easier to understand. I want to be cable to compare the two parks in the best way possible. I also will add temperature datasets to compare temperatures to visitation numbers.
+
+The overall analysis will follow this path: filter out visitation data for just olympic and death valley, take the temperature data and read it into r, combine the tmin and tmax data for each park as well as create a tavg, join the visitation and temp data, find temp. anomalies, plot out the data to get a visual understanding of the analysis. Next is the comparison to other parks: filter out visitation data not from olympic or death valley, take average attendance from rest of parks, compare visitation to those of olympic and death valley
+
+```{r}
+#cleaning up visitation data to make it more readable and easier to join later on
+library(dplyr)
+library(tidyr)
+
+main_data <- read.csv("Main_Data (1).csv")
+
+
+
+#filtering out the data I need from the visitation data (my two parks and the visitor numbers)
+  
+visits <- main_data %>%
+  filter(UnitCode %in% c("OLYM", "DEVA"),
+         Statistic == "TRV") %>%
+  select(UnitCode, Year, Month, visits = Value) %>%
+  arrange(UnitCode, Year, Month)
+```
+
+```{r}
+install.packages("readr")
+```
+
+Now I have my visitation data exclusively for Death Valley and Olympic
+
+```{r}
+#rereading in the data (I got loose with my labels but now I'm cleaning everything up) I am also including the unit code on visitation as well as joining the data for each park individually so all temp data is there.
+
+#I had some real trouble here with trying to run this so I consulted stack and chat to help here
+read_knmi_monthly <- function(url, varname) {
+  raw <- readLines(url)
+  
+  # Remove comment lines (start with #)
+  raw <- raw[!grepl("^#", raw)]
+  
+  # Read into dataframe
+  df <- read.table(text = raw, header = FALSE)
+  
+  # First column = Year, next 12 = months
+  colnames(df) <- c("Year", month.abb)
+  
+  # Pivot longer (Jan–Dec into rows)
+  library(tidyr)
+  df_long <- df %>%
+    pivot_longer(cols = Jan:Dec,
+                 names_to = "Month",
+                 values_to = varname)
+  
+  # Convert Month to numeric
+  df_long$Month <- match(df_long$Month, month.abb)
+  
+  return(df_long)
+}
+#reading in the data from .dat, joining the min and max data into one dataset, creating a tavg for average data
+olym_tmin_url <- "https://climexp.knmi.nl/data/iera5_tmin_-123.6044E_47.8021N_firstyear-lastyear_n_su.dat"
+olym_tmax_url <- "https://climexp.knmi.nl/data/iera5_tmax_-123.6044E_47.8021N_firstyear-lastyear_n_su.dat"
+
+olym_tmin <- read_knmi_monthly(olym_tmin_url, "tmin")
+olym_tmax <- read_knmi_monthly(olym_tmax_url, "tmax")
+
+olym_temp <- olym_tmin %>%
+  left_join(olym_tmax, by = c("Year", "Month")) %>%
+  mutate(
+    UnitCode = "OLYM",
+    tavg = (tmin + tmax) / 2
+  ) %>%
+  select(UnitCode, Year, Month, tmin, tmax, tavg)
+```
+
+```{r}
+write.csv(olym_temp, "olymp_temp.csv")
+```
+
+```{r}
+#now the same for death valley
+deva_tmin_url <- "https://climexp.knmi.nl/data/iera5_tmin_-116.9325E_36.5323N_firstyear-lastyear_n_su.dat"
+deva_tmax_url <- "https://climexp.knmi.nl/data/iera5_tmax_-116.9325E_36.5323N_firstyear-lastyear_n_su.dat"
+
+deva_tmin <- read_knmi_monthly(deva_tmin_url, "tmin")
+deva_tmax <- read_knmi_monthly(deva_tmax_url, "tmax")
+
+deva_temp <- deva_tmin %>%
+  left_join(deva_tmax, by = c("Year", "Month")) %>%
+  mutate(
+    UnitCode = "DEVA",
+    tavg = (tmin + tmax) / 2
+  ) %>%
+  select(UnitCode, Year, Month, tmin, tmax, tavg)
+```
+
+```{r}
+write.csv(deva_temp, "deva_temp.csv")
+```
+
+Now that I have my temp data joined and cleaned up a bit its time to join them both together now
+
+```{r}
+temp_all <- bind_rows(olym_temp, deva_temp)
+```
+
+Now I will join the visitation and the temp data together using the Unit Code, year, and month variables
+
+```{r}
+#using a left join and mutating the data set so months appear as the numbers 1-12
+park_temp_visits <- visits %>%
+  left_join(temp_all, by = c("UnitCode", "Year", "Month")) %>%
+  mutate(
+    date = as.Date(paste(Year, Month, "1", sep = "-")),
+    month_factor = factor(Month, levels = 1:12, labels = month.abb)
+  ) %>%
+  arrange(UnitCode, Year, Month)
+
+```
+
+Doing a quick glimpse and summary to overview the data
+
+```{r}
+glimpse(park_temp_visits)
+summary(park_temp_visits)
+```
+
+Data looks good and ready to move to the next step of analyzing in a given month, do hotter temps impact visitation. I will be doing two analysis here: one with tavg, one with tmax:
+
+```{r}
+#here i am taking the temp data and mutating it to find temp anomalies by taking the tavg and subracting it froms its mean to find tavg_anomaly
+park_tavg_visits <- park_temp_visits %>%
+  group_by(UnitCode, Month) %>%
+  mutate(
+    tavg_month_norm = mean(tavg, na.rm = TRUE),
+    tavg_anomaly = tavg - tavg_month_norm
+  ) %>%
+  ungroup()
+
+park_tmax_visits <- park_temp_visits %>%
+  group_by(UnitCode, Month) %>%
+  mutate(
+    tmax_month_norm = mean(tmax, na.rm = TRUE),
+    tmax_anomaly = tmax - tmax_month_norm
+  ) %>%
+  ungroup()
+```
+
+Now I will start plotting some of the data out for visuals. I did some research on plotting (as I can't remember a ton of what we did in class) and found the package ggplot2 with some code from stack that will hopefully work with what I want. It plots
+
+```{r}
+#visitation over time
+ggplot(park_temp_visits, aes(x = date, y = visits)) +
+  geom_line() +
+  facet_wrap(~UnitCode, scales = "free_y") +
+  labs(
+    title = "Monthly Recreation Visits",
+    x = "Date",
+    y = "Visits"
+  )
+```
+
+```{r}
+#temp over time
+ggplot(park_temp_visits, aes(x = date, y = tavg)) +
+  geom_line() +
+  facet_wrap(~UnitCode, scales = "free_y") +
+  labs(
+    title = "Monthly Average Temperature",
+    x = "Date",
+    y = "Average Temperature"
+  )
+```
+
+```{r}
+#visitation vs. temp
+ggplot(park_temp_visits, aes(x = tavg, y = visits)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_wrap(~UnitCode, scales = "free") +
+  labs(
+    title = "Visitation vs. Temperature",
+    x = "Average Temperature",
+    y = "Visits"
+  )
+```
+
+There is some pretty clear correlation data for olympic here as warmer weather does in fact warrant higher visitation numbers whereas the numbers for death valley are much more scattered.
+
+Now that I have a good analysis on temp. vs. visitation for my two parks I want to compare the visitation data with the rest of the parks in order to see if visitation at these two is different or similar to the rest of the NPS. I will be filtering for all parks except those two and taking the average attendance by year to analyze.
+
+```{r}
+#filtering data for parks not olympic or dv
+other_parks <- main_data %>%
+  filter(
+    Statistic == "TRV",
+    !UnitCode %in% c("OLYM", "DEVA")
+  )
+```
+
+I'm a little torn whether or not to do a total of all the parks and all the attentance as a means of comparison or doing an average per park so I'll do both here because I think I will end up using the average per park for more analysis but having the data for the overall trend is still nice.
+
+```{r}
+#Aggregate by year total visits across all parks which shows overall demand trend.
+other_yearly_total <- other_parks %>%
+  group_by(Year) %>%
+  summarise(
+    total_visits = sum(Value, na.rm = TRUE)
+  )
+```
+
+```{r}
+#Average visits per park. This controls for number of parks.
+other_yearly_avg <- other_parks %>%
+  group_by(Year, UnitCode) %>%
+  summarise(visits = sum(Value, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Year) %>%
+  summarise(
+    avg_visits = mean(visits, na.rm = TRUE)
+  )
+```
+
+```{r}
+#getting my olympic and death valley data down here
+select_yearly <- visits %>%
+  group_by(UnitCode, Year) %>%
+  summarise(
+    visits = sum(visits, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+Now that I have all my data down here, I am goind to combine into one comparison dataset
+
+```{r}
+#using a pivot and left join (year variable) to combine datasets
+comparison_yearly <- select_yearly %>%
+  pivot_wider(names_from = UnitCode, values_from = visits) %>%
+  left_join(other_yearly_avg, by = "Year")
+```
+
+Using more ggplot code again to plot the comparison:
+
+```{r}
+comparison_long <- comparison_yearly %>%
+  pivot_longer(
+    cols = c(OLYM, DEVA, avg_visits),
+    names_to = "group",
+    values_to = "visits"
+  )
+
+ggplot(comparison_long, aes(x = Year, y = visits, color = group)) +
+  geom_line(size = 1) +
+  labs(
+    title = "Visitation: Olympic, Death Valley, and Average U.S. Park",
+    y = "Annual Visits",
+    color = "Group"
+  )
+```
+
+```{r}
+write.csv(comparison_long, "visual.csv")
+```
+
+```{r}
+comparison_wide <- comparison_long %>%
+  pivot_wider(
+    names_from = group,
+    values_from = visits
+  ) %>%
+  arrange(Year)
+
+View(comparison_wide)
+write.csv(comparison_wide, "comparison_wide.csv", row.names = FALSE)
+```
+
+This plot is actually really interesting analysis as its the best depiction I've had yet of showcasing how sites like death valley have seen a slight decrease over the years as temps have increases whereas olympic sees much higher numbers recently as do most parks (discounting COVID in 2020-21)
+
+I also want to see if months of the year have anything good in terms of analysis
+
+```{r}
+other_monthly <- other_parks %>%
+  group_by(Year, Month, UnitCode) %>%
+  summarise(visits = sum(Value, na.rm = TRUE), .groups = "drop") %>%
+  group_by(Year, Month) %>%
+  summarise(
+    avg_visits = mean(visits, na.rm = TRUE)
+  )
+```
+
+Right now I feel like my analysis is in a good spot and will definitely be using it to create at least one visual by the Friday deadline. I will be continuing working on this if I find i need to do more analysis to produce better visuals.
+
+```{r}
+#creating basic dataset to showcase the increase of average temps for both parks over the years for a visual
+olym_yearly <- olym_temp %>%
+  group_by(Year) %>%
+  summarise(
+    OLYM_tavg = mean(tavg, na.rm = TRUE),
+    .groups = "drop"
+  )
+deva_yearly <- deva_temp %>%
+  group_by(Year) %>%
+  summarise(
+    DEVA_tavg = mean(tavg, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+```{r}
+#joining them together
+temp_yearly <- olym_yearly %>%
+  left_join(deva_yearly, by = "Year")
+```
+
+```{r}
+write.csv(temp_yearly, "ave_yearly_temp.csv")
+```
+
+Now I'm going to take the visitation data and analyze the month of january for each year to see visitation trends in the "out of season month"
+
+```{r}
+olym_january <- visits %>%
+  filter(
+    UnitCode == "OLYM",
+    Month == 1
+  ) %>%
+  select(Year, january_visits = visits) %>%
+  arrange(Year)
+```
+
+```{r}
+#same for death valley now but for 
+deva_july <- visits %>%
+  filter(
+    UnitCode == "DEVA",
+    Month == 7
+  ) %>%
+  select(Year, july_visits = visits) %>%
+  arrange(Year)
+```
+
+```{r}
+write.csv(olym_january, "olym_jan.csv")
+write.csv(deva_july, "deva_july.csv")
+```
